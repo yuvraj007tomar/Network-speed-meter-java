@@ -8,12 +8,13 @@ import org.junit.jupiter.api.condition.OS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@EnabledOnOs(OS.WINDOWS)
 class WindowsNetworkSamplerTest {
 
     @Test
+    @EnabledOnOs(OS.WINDOWS)
     void readsRealWindowsByteCountersAndComputesMbpsFromDeltas() throws Exception {
         WindowsNetworkSampler sampler = new WindowsNetworkSampler();
         SpeedSample first = sampler.sample();
@@ -35,6 +36,18 @@ class WindowsNetworkSamplerTest {
         long rx = second.adapters().stream().mapToLong(adapter -> adapter.receivedBytes()).sum();
         long tx = second.adapters().stream().mapToLong(adapter -> adapter.sentBytes()).sum();
         assertTrue(rx >= 0 && tx >= 0);
+    }
+
+    @Test
+    void byteCounterDeltasConvertToMegabitsPerSecond() {
+        assertEquals(1.0, WindowsNetworkSampler.bytesToMbps(125_000, 1.0), 0.00001);
+        assertEquals(0.0, WindowsNetworkSampler.bytesToMbps(0, 1.0));
+    }
+
+    @Test
+    void rejectsInvalidElapsedTimeForSpeedCalculation() {
+        assertThrows(IllegalArgumentException.class,
+                () -> WindowsNetworkSampler.bytesToMbps(1, 0));
     }
 
     @Test

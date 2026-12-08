@@ -22,11 +22,11 @@ public final class MonitorService implements AutoCloseable {
 
     private static final long HISTORY_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(5);
 
-    private final WindowsNetworkSampler sampler = new WindowsNetworkSampler();
-    private final PingProbe pingProbe = new PingProbe();
-    private final SpeedSampleRepository historyRepository =
-            new SpeedSampleRepository(new DatabaseManager());
+    private final NetworkSampler sampler;
+    private final PingClient pingProbe;
+    private final SpeedSampleRepository historyRepository;
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicBoolean closed = new AtomicBoolean(false);
     private long lastHistorySaveNanos;
 
     private ScheduledExecutorService executor;
@@ -35,9 +35,21 @@ public final class MonitorService implements AutoCloseable {
     private ScheduledFuture<?> adapterTask;
     private volatile String pingHost = "8.8.8.8";
 
-    private Consumer<SpeedSample> speedListener = sample -> { };
-    private Consumer<PingResult> pingListener = result -> { };
-    private Consumer<String> errorListener = message -> { };
+    private volatile Consumer<SpeedSample> speedListener = sample -> { };
+    private volatile Consumer<PingResult> pingListener = result -> { };
+    private volatile Consumer<String> errorListener = message -> { };
+
+    public MonitorService() {
+        this(new WindowsNetworkSampler(), new PingProbe(),
+                new SpeedSampleRepository(new DatabaseManager()));
+    }
+
+    public MonitorService(NetworkSampler sampler, PingClient pingProbe,
+                          SpeedSampleRepository historyRepository) {
+        this.sampler = Objects.requireNonNull(sampler, "sampler");
+        this.pingProbe = Objects.requireNonNull(pingProbe, "pingProbe");
+        this.historyRepository = Objects.requireNonNull(historyRepository, "historyRepository");
+    }
 
     public void setSpeedListener(Consumer<SpeedSample> speedListener) {
         this.speedListener = Objects.requireNonNull(speedListener);
@@ -52,7 +64,7 @@ public final class MonitorService implements AutoCloseable {
     }
 
     public void setPingHost(String pingHost) {
-        this.pingHost = pingHost;
+        this.pingHost = pingHost == null || pingHost.isBlank() ? "8.8.8.8" : pingHost.trim();
     }
 
     public boolean isRunning() {
@@ -60,6 +72,9 @@ public final class MonitorService implements AutoCloseable {
     }
 
     public synchronized void start() {
+        if (closed.get()) {
+            throw new IllegalStateException("A closed monitor service cannot be restarted");
+        }
         if (running.get()) {
             return;
         }
@@ -100,10 +115,15 @@ public final class MonitorService implements AutoCloseable {
             SpeedSample sample = sampler.sample();
             if (running.get()) {
                 saveHistoryIfDue(sample);
-                speedListener.accept(sample);
+                notifySpeed(sample);
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            if (running.get()) {
+                reportError("Network sampling interrupted");
             }
         } catch (Exception ex) {
-            errorListener.accept("Network sampling error: " + ex.getMessage());
+            reportError("Network sampling error: " + messageOf(ex));
         }
     }
 
@@ -119,7 +139,7 @@ public final class MonitorService implements AutoCloseable {
         try {
             historyRepository.save(sample);
         } catch (SQLException ex) {
-            errorListener.accept("Could not save network history: " + ex.getMessage());
+            reportError("Could not save network history: " + messageOf(ex));
         }
     }
 
@@ -133,8 +153,13 @@ public final class MonitorService implements AutoCloseable {
         }
         try {
             sampler.refreshAdapterDetails();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            if (running.get()) {
+                reportError("Adapter refresh interrupted");
+            }
         } catch (Exception ex) {
-            errorListener.accept("Adapter details error: " + ex.getMessage());
+            reportError("Adapter details error: " + messageOf(ex));
         }
     }
 
@@ -145,11 +170,39 @@ public final class MonitorService implements AutoCloseable {
         try {
             PingResult result = pingProbe.ping(pingHost);
             if (running.get()) {
-                pingListener.accept(result);
+                notifyPing(result);
             }
         } catch (Exception ex) {
-            errorListener.accept("Ping error: " + ex.getMessage());
+            reportError("Ping error: " + messageOf(ex));
         }
+    }
+
+    private void notifySpeed(SpeedSample sample) {
+        try {
+            speedListener.accept(sample);
+        } catch (RuntimeException ex) {
+            reportError("Speed listener error: " + messageOf(ex));
+        }
+    }
+
+    private void notifyPing(PingResult result) {
+        try {
+            pingListener.accept(result);
+        } catch (RuntimeException ex) {
+            reportError("Ping listener error: " + messageOf(ex));
+        }
+    }
+
+    private void reportError(String message) {
+        try {
+            errorListener.accept(message);
+        } catch (RuntimeException ignored) {
+            // A UI callback failure must not cancel a scheduled background task.
+        }
+    }
+
+    private static String messageOf(Exception exception) {
+        return exception.getMessage() == null ? exception.getClass().getSimpleName() : exception.getMessage();
     }
 
     private static void cancel(ScheduledFuture<?> task) {
@@ -170,11 +223,14 @@ public final class MonitorService implements AutoCloseable {
 
     @Override
     public void close() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
         stop();
         try {
             historyRepository.close();
         } catch (SQLException ex) {
-            errorListener.accept("Could not close network history database: " + ex.getMessage());
+            reportError("Could not close network history database: " + messageOf(ex));
         }
     }
 }

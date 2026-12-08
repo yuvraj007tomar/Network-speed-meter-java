@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.Objects;
 
 /** Opens and manages the application's local SQLite database using JDBC. */
 public final class DatabaseManager implements AutoCloseable {
@@ -17,15 +18,15 @@ public final class DatabaseManager implements AutoCloseable {
         this(defaultDatabaseFile());
     }
 
-    DatabaseManager(Path databaseFile) {
-        this.databaseFile = databaseFile.toAbsolutePath();
+    public DatabaseManager(Path databaseFile) {
+        this.databaseFile = Objects.requireNonNull(databaseFile, "databaseFile").toAbsolutePath();
     }
 
     public synchronized Connection getConnection() throws SQLException {
         if (connection == null || connection.isClosed()) {
             try {
                 Files.createDirectories(databaseFile.getParent());
-            } catch (IOException ex) {
+            } catch (IOException | SecurityException ex) {
                 throw new SQLException("Could not create the network history folder", ex);
             }
             connection = DriverManager.getConnection("jdbc:sqlite:" + databaseFile);

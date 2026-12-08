@@ -1,5 +1,6 @@
 package com.netspeedmeter.ui;
 
+import com.netspeedmeter.util.RollingWindow;
 import javafx.scene.canvas.Canvas;
 import javafx.scene.canvas.GraphicsContext;
 import javafx.scene.layout.Pane;
@@ -9,9 +10,6 @@ import javafx.scene.paint.LinearGradient;
 import javafx.scene.paint.Stop;
 import javafx.scene.text.Font;
 
-import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.Deque;
 import java.util.List;
 
 public final class SpeedGraph extends Pane {
@@ -21,8 +19,7 @@ public final class SpeedGraph extends Pane {
     private static final Color UPLOAD = Color.web("#FF7A45");
 
     private final Canvas canvas = new Canvas();
-    private final Deque<Double> downloads = new ArrayDeque<>();
-    private final Deque<Double> uploads = new ArrayDeque<>();
+    private final RollingWindow<ThroughputPoint> samples = new RollingWindow<>(MAX_POINTS);
 
     public SpeedGraph() {
         getStyleClass().add("graph-canvas-wrap");
@@ -32,20 +29,16 @@ public final class SpeedGraph extends Pane {
     }
 
     public void addSample(double downloadMbps, double uploadMbps) {
-        downloads.addLast(downloadMbps);
-        uploads.addLast(uploadMbps);
-        while (downloads.size() > MAX_POINTS) {
-            downloads.removeFirst();
+        if (!Double.isFinite(downloadMbps) || downloadMbps < 0
+                || !Double.isFinite(uploadMbps) || uploadMbps < 0) {
+            throw new IllegalArgumentException("Speeds must be finite and non-negative");
         }
-        while (uploads.size() > MAX_POINTS) {
-            uploads.removeFirst();
-        }
+        samples.add(new ThroughputPoint(downloadMbps, uploadMbps));
         redraw();
     }
 
     public void clear() {
-        downloads.clear();
-        uploads.clear();
+        samples.clear();
         redraw();
     }
 
@@ -77,6 +70,9 @@ public final class SpeedGraph extends Pane {
         double plotW = Math.max(1, width - left - right);
         double plotH = Math.max(1, height - top - bottom);
 
+        List<ThroughputPoint> points = samples.snapshot();
+        List<Double> downloads = points.stream().map(ThroughputPoint::downloadMbps).toList();
+        List<Double> uploads = points.stream().map(ThroughputPoint::uploadMbps).toList();
         double max = 1.0;
         for (double value : downloads) {
             max = Math.max(max, value);
@@ -98,8 +94,8 @@ public final class SpeedGraph extends Pane {
             gc.fillText(label, 10, y + 4);
         }
 
-        drawSeries(gc, new ArrayList<>(downloads), max, left, top, plotW, plotH, DOWNLOAD, true);
-        drawSeries(gc, new ArrayList<>(uploads), max, left, top, plotW, plotH, UPLOAD, false);
+        drawSeries(gc, downloads, max, left, top, plotW, plotH, DOWNLOAD, true);
+        drawSeries(gc, uploads, max, left, top, plotW, plotH, UPLOAD, false);
 
         gc.setFill(DOWNLOAD);
         gc.fillOval(left, height - 18, 8, 8);
@@ -174,5 +170,8 @@ public final class SpeedGraph extends Pane {
             return String.format("%.0f", value);
         }
         return String.format("%.1f", value);
+    }
+
+    private record ThroughputPoint(double downloadMbps, double uploadMbps) {
     }
 }

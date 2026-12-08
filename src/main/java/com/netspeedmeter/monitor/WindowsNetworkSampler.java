@@ -3,9 +3,7 @@ package com.netspeedmeter.monitor;
 import com.netspeedmeter.model.AdapterInfo;
 import com.netspeedmeter.model.SpeedSample;
 
-import java.io.BufferedReader;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,23 +21,22 @@ import java.util.concurrent.TimeUnit;
  * Reads real Windows NIC byte counters via Get-NetAdapterStatistics.
  * Speeds are computed from successive samples, not invented values.
  */
-public final class WindowsNetworkSampler {
+public final class WindowsNetworkSampler implements NetworkSampler {
 
     private static final Duration PROCESS_TIMEOUT = Duration.ofSeconds(12);
 
     private Path statsScript;
     private Path infoScript;
-    private Map<String, Long> previousRx = Map.of();
-    private Map<String, Long> previousTx = Map.of();
+    private Map<String, AdapterCounters> previousCounters = Map.of();
     private Instant previousInstant;
     private volatile Map<String, AdapterInfo> adapterDetails = Map.of();
 
+    @Override
     public synchronized SpeedSample sample() throws Exception {
         Instant now = Instant.now();
-        Map<String, long[]> counters = readCounters();
+        Map<String, AdapterCounters> counters = readCounters();
         if (counters.isEmpty()) {
-            previousRx = Map.of();
-            previousTx = Map.of();
+            previousCounters = Map.of();
             previousInstant = now;
             return new SpeedSample(now, 0, 0, AdapterInfo.empty(), List.of(), "No network adapters reported byte counters.");
         }
@@ -50,20 +47,20 @@ public final class WindowsNetworkSampler {
         long busiestDelta = -1;
         String warning = null;
 
-        if (previousInstant != null && !previousRx.isEmpty()) {
+        if (previousInstant != null && !previousCounters.isEmpty()) {
             double seconds = Math.max(0.05, Duration.between(previousInstant, now).toMillis() / 1000.0);
-            for (Map.Entry<String, long[]> entry : counters.entrySet()) {
+            for (Map.Entry<String, AdapterCounters> entry : counters.entrySet()) {
                 String name = entry.getKey();
-                long rx = entry.getValue()[0];
-                long tx = entry.getValue()[1];
-                long rxDelta = Math.max(0L, rx - previousRx.getOrDefault(name, rx));
-                long txDelta = Math.max(0L, tx - previousTx.getOrDefault(name, tx));
-                if (!previousRx.containsKey(name)) {
+                AdapterCounters current = entry.getValue();
+                AdapterCounters previous = previousCounters.get(name);
+                if (previous == null) {
                     continue;
                 }
-                downloadMbps += bitsPerSecondToMbps(rxDelta, seconds);
-                uploadMbps += bitsPerSecondToMbps(txDelta, seconds);
-                long totalDelta = rxDelta + txDelta;
+                long rxDelta = Math.max(0L, current.receivedBytes() - previous.receivedBytes());
+                long txDelta = Math.max(0L, current.sentBytes() - previous.sentBytes());
+                downloadMbps += bytesToMbps(rxDelta, seconds);
+                uploadMbps += bytesToMbps(txDelta, seconds);
+                long totalDelta = rxDelta > Long.MAX_VALUE - txDelta ? Long.MAX_VALUE : rxDelta + txDelta;
                 if (totalDelta > busiestDelta) {
                     busiestDelta = totalDelta;
                     busiestName = name;
@@ -73,24 +70,20 @@ public final class WindowsNetworkSampler {
             warning = "Calibrating first sample from Windows interface counters…";
         }
 
-        Map<String, Long> nextRx = new LinkedHashMap<>();
-        Map<String, Long> nextTx = new LinkedHashMap<>();
         List<AdapterInfo> adapters = new ArrayList<>();
-        for (Map.Entry<String, long[]> entry : counters.entrySet()) {
-            nextRx.put(entry.getKey(), entry.getValue()[0]);
-            nextTx.put(entry.getKey(), entry.getValue()[1]);
-            adapters.add(merge(entry.getKey(), entry.getValue()[0], entry.getValue()[1]));
+        for (Map.Entry<String, AdapterCounters> entry : counters.entrySet()) {
+            AdapterCounters current = entry.getValue();
+            adapters.add(merge(entry.getKey(), current.receivedBytes(), current.sentBytes()));
         }
 
-        previousRx = nextRx;
-        previousTx = nextTx;
+        previousCounters = Map.copyOf(counters);
         previousInstant = now;
-        AdapterInfo active = merge(busiestName,
-                counters.get(busiestName)[0],
-                counters.get(busiestName)[1]);
+        AdapterCounters activeCounters = counters.get(busiestName);
+        AdapterInfo active = merge(busiestName, activeCounters.receivedBytes(), activeCounters.sentBytes());
         return new SpeedSample(now, downloadMbps, uploadMbps, active, List.copyOf(adapters), warning);
     }
 
+    @Override
     public void refreshAdapterDetails() throws Exception {
         Map<String, AdapterInfo> details = new LinkedHashMap<>();
         for (String line : runScript(infoScript(), "adapter-info.ps1")) {
@@ -116,9 +109,9 @@ public final class WindowsNetworkSampler {
         adapterDetails = Map.copyOf(details);
     }
 
+    @Override
     public synchronized void reset() {
-        previousRx = Map.of();
-        previousTx = Map.of();
+        previousCounters = Map.of();
         previousInstant = null;
     }
 
@@ -140,12 +133,15 @@ public final class WindowsNetworkSampler {
         );
     }
 
-    private static double bitsPerSecondToMbps(long byteDelta, double seconds) {
+    static double bytesToMbps(long byteDelta, double seconds) {
+        if (byteDelta < 0 || !Double.isFinite(seconds) || seconds <= 0) {
+            throw new IllegalArgumentException("byteDelta and elapsed seconds must be non-negative and finite");
+        }
         return (byteDelta * 8.0) / seconds / 1_000_000.0;
     }
 
-    private Map<String, long[]> readCounters() throws Exception {
-        Map<String, long[]> counters = new LinkedHashMap<>();
+    private Map<String, AdapterCounters> readCounters() throws Exception {
+        Map<String, AdapterCounters> counters = new LinkedHashMap<>();
         for (String line : runScript(statsScript(), "adapter-stats.ps1")) {
             if (!line.startsWith("STAT|")) {
                 continue;
@@ -154,41 +150,51 @@ public final class WindowsNetworkSampler {
             if (parts.length < 4) {
                 continue;
             }
-            counters.put(parts[1], new long[]{parseLongSafe(parts[2]), parseLongSafe(parts[3])});
+            counters.put(parts[1], new AdapterCounters(parseLongSafe(parts[2]), parseLongSafe(parts[3])));
         }
         return counters;
     }
 
     private List<String> runScript(Path script, String label) throws Exception {
-        ProcessBuilder builder = new ProcessBuilder(
-                "powershell.exe",
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy", "Bypass",
-                "-File",
-                script.toAbsolutePath().toString()
-        );
-        builder.redirectErrorStream(true);
-        Process process = builder.start();
-        List<String> lines = new ArrayList<>();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (!line.isBlank()) {
-                    lines.add(line.trim());
-                }
-            }
-        } finally {
-            boolean finished = process.waitFor(PROCESS_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
-            if (!finished) {
+        Path outputFile = Files.createTempFile("netspeed-output-", ".txt");
+        Process process = null;
+        try {
+            ProcessBuilder builder = new ProcessBuilder(
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy", "Bypass",
+                    "-File",
+                    script.toAbsolutePath().toString()
+            );
+            builder.redirectErrorStream(true);
+            builder.redirectOutput(outputFile.toFile());
+            process = builder.start();
+            if (!process.waitFor(PROCESS_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
                 process.destroyForcibly();
+                process.waitFor(2, TimeUnit.SECONDS);
                 throw new IllegalStateException("Timed out running " + label);
             }
+            List<String> lines = Files.readAllLines(outputFile, StandardCharsets.UTF_8).stream()
+                    .map(String::trim)
+                    .filter(line -> !line.isBlank())
+                    .toList();
+            if (process.exitValue() != 0) {
+                throw new IllegalStateException(label + " failed: " + String.join(" ", lines));
+            }
+            return lines;
+        } catch (InterruptedException ex) {
+            if (process != null) {
+                process.destroyForcibly();
+            }
+            Thread.currentThread().interrupt();
+            throw ex;
+        } finally {
+            if (process != null && process.isAlive()) {
+                process.destroyForcibly();
+            }
+            Files.deleteIfExists(outputFile);
         }
-        if (process.exitValue() != 0) {
-            throw new IllegalStateException(label + " failed: " + String.join(" ", lines));
-        }
-        return lines;
     }
 
     private Path statsScript() throws Exception {
@@ -230,6 +236,14 @@ public final class WindowsNetworkSampler {
             return Long.parseLong(value);
         } catch (NumberFormatException ex) {
             return 0L;
+        }
+    }
+
+    private record AdapterCounters(long receivedBytes, long sentBytes) {
+        private AdapterCounters {
+            if (receivedBytes < 0 || sentBytes < 0) {
+                throw new IllegalArgumentException("Network byte counters cannot be negative");
+            }
         }
     }
 

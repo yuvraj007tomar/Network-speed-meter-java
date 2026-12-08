@@ -6,7 +6,7 @@ Windows desktop network speed monitor for a college hackathon. It is a real Java
 
 - Java 21
 - JavaFX 21
-- Maven 3.10.0
+- Apache Maven 3.9 or later
 - CSS for the dark operations dashboard
 
 ## Features
@@ -19,12 +19,13 @@ Windows desktop network speed monitor for a college hackathon. It is a real Java
 - **Start / Stop** monitoring without freezing the UI
 - Saves a local SQLite speed history, with a **History** view for recent measurements
 - Clean shutdown of background threads and child processes
+- Bounds graph history to the most recent 90 measurements
 
 ## Installation (from source)
 
 1. Windows 10 or 11
 2. Install **JDK 21** and add it to `PATH` (`java -version` should show 21)
-3. Install **Apache Maven 3.10.x** and add it to `PATH` (`mvn -version`)
+3. Install **Apache Maven 3.9 or later** and add it to `PATH` (`mvn -version`)
 4. Open a terminal in this project folder. Maven downloads the SQLite JDBC driver.
 
 Verify the build:
@@ -32,6 +33,11 @@ Verify the build:
 ```bat
 mvn clean verify
 ```
+
+This runs the cross-platform unit and SQLite integration tests. The Windows-only
+checks that call PowerShell or `ping.exe` run only on Windows; the rate
+calculation, ping-output parsing, monitoring lifecycle, and database tests run
+on any supported development platform.
 
 ## Run from Maven
 
@@ -79,9 +85,30 @@ The app records `ReceivedBytes` and `SentBytes` per adapter, then:
 
 Download and upload are the sum of those deltas across adapters. The adapter with the largest byte delta is shown as active.
 
+## Project structure
+
+- `monitor/NetworkSampler` defines the sampling contract. `WindowsNetworkSampler`
+  implements it, and `MonitorService` uses that interface so the scheduler can
+  be tested with a deterministic sampler.
+- `PingClient` and `PingProbe` separate ping behavior from the monitoring
+  scheduler. `App` extends JavaFX `Application` and delegates window content to
+  `DashboardView`.
+- SQL and process failures use checked or runtime exceptions and are reported
+  through the dashboard's error listener instead of being silently ignored.
+- The scheduler runs sampling, ping, and adapter refresh on named background
+  threads. Start and stop are synchronized, listener references are safely
+  published, and callback errors do not cancel future scheduled work.
+- `RollingWindow<T>` is a bounded generic collection used by the graph; typed
+  records represent adapters, ping results, and speed measurements.
+- `DatabaseManager` owns the JDBC SQLite connection. `SpeedSampleRepository`
+  creates the table and index, uses prepared statements, limits history reads,
+  and supports saving, reading, and clearing measurements.
+
+Database connectivity is local and does not require a separate database server.
+The connection is created on first use and closed when the application exits.
+
 ## Notes
 
 - Requires PowerShell (`Get-NetAdapterStatistics`), which ships with Windows.
 - Ping uses ICMP via `ping.exe`. Blocked ICMP is shown as timeout, not a fake 0 ms.
 - Speeds are **interface utilization**, not a speed-test to a remote server.
-- Do not push this project to GitHub until you choose to.

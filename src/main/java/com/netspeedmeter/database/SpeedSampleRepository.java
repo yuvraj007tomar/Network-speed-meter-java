@@ -41,7 +41,7 @@ public final class SpeedSampleRepository implements AutoCloseable {
         int safeLimit = Math.max(1, Math.min(limit, MAX_HISTORY_RESULTS));
         List<SpeedHistoryEntry> history = new ArrayList<>();
         String sql = "SELECT sampled_at_ms, download_mbps, upload_mbps, adapter_name "
-                + "FROM speed_samples ORDER BY sampled_at_ms DESC LIMIT ?";
+                + "FROM speed_samples ORDER BY sampled_at_ms DESC, id DESC LIMIT ?";
         try (PreparedStatement statement = databaseManager.getConnection().prepareStatement(sql)) {
             statement.setInt(1, safeLimit);
             try (ResultSet rows = statement.executeQuery()) {
@@ -73,8 +73,8 @@ public final class SpeedSampleRepository implements AutoCloseable {
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS speed_samples ("
                     + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
                     + "sampled_at_ms INTEGER NOT NULL, "
-                    + "download_mbps REAL NOT NULL, "
-                    + "upload_mbps REAL NOT NULL, "
+                    + "download_mbps REAL NOT NULL CHECK(download_mbps >= 0), "
+                    + "upload_mbps REAL NOT NULL CHECK(upload_mbps >= 0), "
                     + "adapter_name TEXT NOT NULL)");
             statement.executeUpdate("CREATE INDEX IF NOT EXISTS idx_speed_samples_time "
                     + "ON speed_samples(sampled_at_ms)");
