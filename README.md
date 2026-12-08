@@ -17,6 +17,7 @@ Windows desktop network speed monitor for a college hackathon. It is a real Java
 - **Ping** via Windows `ping.exe` (default `8.8.8.8`)
 - Active adapter: name, description, MAC, IPv4, link speed, status, byte counters
 - **Start / Stop** monitoring without freezing the UI
+- Saves a local SQLite speed history, with a **History** view for recent measurements
 - Clean shutdown of background threads and child processes
 
 ## Installation (from source)
@@ -24,7 +25,7 @@ Windows desktop network speed monitor for a college hackathon. It is a real Java
 1. Windows 10 or 11
 2. Install **JDK 21** and add it to `PATH` (`java -version` should show 21)
 3. Install **Apache Maven 3.10.x** and add it to `PATH` (`mvn -version`)
-4. Open a terminal in this project folder
+4. Open a terminal in this project folder. Maven downloads the SQLite JDBC driver.
 
 Verify the build:
 
@@ -39,6 +40,8 @@ mvn javafx:run
 ```
 
 Click **Start monitoring**. The first tick calibrates counters; later ticks show real Mbps. Generate traffic (browser, download) to see the graph move. **Stop** ends sampling. Closing the window shuts the monitor down.
+
+While monitoring, one measured sample is saved to SQLite every five seconds. Use **History** to view recent saved samples. The database is stored in `%LOCALAPPDATA%\NetSpeedMeter\network-history.db` on Windows.
 
 ## Run the Windows package
 
@@ -56,13 +59,14 @@ That folder contains:
 
 - `network-speed-meter-1.0.0.jar` — application
 - `javafx\` — JavaFX 21 Windows modules
+- `sqlite-jdbc-*.jar` — JDBC driver used for local history
 - `NetSpeedMeter.bat` — launcher (uses JDK 21 `java` on PATH)
 
 If `jpackage` is available, you can also build a native app-image:
 
 ```bat
 mvn -q package
-jpackage --type app-image --name NetSpeedMeter --dest target\dist --input target\NetSpeedMeter-windows --main-jar network-speed-meter-1.0.0.jar --main-class com.netspeedmeter.App --module-path target\NetSpeedMeter-windows\javafx --add-modules javafx.controls,javafx.graphics,javafx.base
+jpackage --type app-image --name NetSpeedMeter --dest target\dist --input target\NetSpeedMeter-windows --main-jar network-speed-meter-1.0.0.jar --class-path sqlite-jdbc-3.54.1.0.jar --main-class com.netspeedmeter.App --module-path target\NetSpeedMeter-windows\javafx --add-modules javafx.controls,javafx.graphics,javafx.base
 ```
 
 Then run `target\dist\NetSpeedMeter\NetSpeedMeter.exe`. This needs a JDK that includes `jpackage` (JDK 21). WiX is only required for `.msi` installers, not for `app-image`.

@@ -1,8 +1,13 @@
 package com.netspeedmeter.monitor;
 
+import com.netspeedmeter.database.DatabaseManager;
+import com.netspeedmeter.database.SpeedSampleRepository;
 import com.netspeedmeter.model.PingResult;
+import com.netspeedmeter.model.SpeedHistoryEntry;
 import com.netspeedmeter.model.SpeedSample;
 
+import java.sql.SQLException;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -15,9 +20,14 @@ import java.util.function.Consumer;
 
 public final class MonitorService implements AutoCloseable {
 
+    private static final long HISTORY_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(5);
+
     private final WindowsNetworkSampler sampler = new WindowsNetworkSampler();
     private final PingProbe pingProbe = new PingProbe();
+    private final SpeedSampleRepository historyRepository =
+            new SpeedSampleRepository(new DatabaseManager());
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private long lastHistorySaveNanos;
 
     private ScheduledExecutorService executor;
     private ScheduledFuture<?> speedTask;
@@ -54,6 +64,7 @@ public final class MonitorService implements AutoCloseable {
             return;
         }
         sampler.reset();
+        lastHistorySaveNanos = 0L;
         executor = Executors.newScheduledThreadPool(3, daemonFactory());
         running.set(true);
         speedTask = executor.scheduleWithFixedDelay(this::sampleSpeeds, 0, 400, TimeUnit.MILLISECONDS);
@@ -88,11 +99,32 @@ public final class MonitorService implements AutoCloseable {
         try {
             SpeedSample sample = sampler.sample();
             if (running.get()) {
+                saveHistoryIfDue(sample);
                 speedListener.accept(sample);
             }
         } catch (Exception ex) {
             errorListener.accept("Network sampling error: " + ex.getMessage());
         }
+    }
+
+    private void saveHistoryIfDue(SpeedSample sample) {
+        if (sample.warning() != null) {
+            return;
+        }
+        long now = System.nanoTime();
+        if (lastHistorySaveNanos != 0L && now - lastHistorySaveNanos < HISTORY_INTERVAL_NANOS) {
+            return;
+        }
+        lastHistorySaveNanos = now;
+        try {
+            historyRepository.save(sample);
+        } catch (SQLException ex) {
+            errorListener.accept("Could not save network history: " + ex.getMessage());
+        }
+    }
+
+    public List<SpeedHistoryEntry> getRecentHistory(int limit) throws SQLException {
+        return historyRepository.findRecent(limit);
     }
 
     private void refreshAdapters() {
@@ -139,5 +171,10 @@ public final class MonitorService implements AutoCloseable {
     @Override
     public void close() {
         stop();
+        try {
+            historyRepository.close();
+        } catch (SQLException ex) {
+            errorListener.accept("Could not close network history database: " + ex.getMessage());
+        }
     }
 }

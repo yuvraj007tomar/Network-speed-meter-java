@@ -2,14 +2,17 @@ package com.netspeedmeter.ui;
 
 import com.netspeedmeter.model.AdapterInfo;
 import com.netspeedmeter.model.PingResult;
+import com.netspeedmeter.model.SpeedHistoryEntry;
 import com.netspeedmeter.model.SpeedSample;
 import com.netspeedmeter.monitor.MonitorService;
 import com.netspeedmeter.monitor.WindowsNetworkSampler;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
+import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.GridPane;
@@ -17,6 +20,11 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
+
+import java.sql.SQLException;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
 
 public final class DashboardView {
 
@@ -41,6 +49,7 @@ public final class DashboardView {
     private final TextField pingHostField = new TextField("8.8.8.8");
     private final Button startButton = new Button("Start monitoring");
     private final Button stopButton = new Button("Stop");
+    private final Button historyButton = new Button("History");
     private final SpeedGraph graph = new SpeedGraph();
 
     public DashboardView() {
@@ -53,6 +62,7 @@ public final class DashboardView {
         stopButton.setDisable(true);
         startButton.setOnAction(e -> startMonitoring());
         stopButton.setOnAction(e -> stopMonitoring());
+        historyButton.setOnAction(e -> showHistory());
 
         monitor.setSpeedListener(sample -> Platform.runLater(() -> {
             if (monitor.isRunning()) {
@@ -102,7 +112,8 @@ public final class DashboardView {
 
         startButton.getStyleClass().add("primary-button");
         stopButton.getStyleClass().add("ghost-button");
-        HBox actions = new HBox(10, badge, startButton, stopButton);
+        historyButton.getStyleClass().add("ghost-button");
+        HBox actions = new HBox(10, badge, historyButton, startButton, stopButton);
         actions.setAlignment(Pos.CENTER_RIGHT);
 
         HBox header = new HBox(16, titles, spacer, actions);
@@ -227,6 +238,46 @@ public final class DashboardView {
         pingHostField.setDisable(false);
         setStatus(false);
         messageLabel.setText("Monitoring stopped. Last measured values are held on screen.");
+    }
+
+    private void showHistory() {
+        Alert dialog = new Alert(Alert.AlertType.INFORMATION);
+        dialog.setTitle("Network history");
+        dialog.setHeaderText("Recent saved measurements");
+        String content;
+        try {
+            var entries = monitor.getRecentHistory(20);
+            if (entries.isEmpty()) {
+                content = "No measurements saved yet. Start monitoring to build local history.";
+            } else {
+                content = formatHistory(entries);
+            }
+        } catch (SQLException ex) {
+            dialog.setAlertType(Alert.AlertType.ERROR);
+            dialog.setHeaderText("Could not read network history");
+            content = ex.getMessage();
+        }
+        TextArea text = new TextArea(content);
+        text.setEditable(false);
+        text.setWrapText(false);
+        text.setPrefColumnCount(62);
+        text.setPrefRowCount(14);
+        dialog.getDialogPane().setContent(text);
+        dialog.showAndWait();
+    }
+
+    private static String formatHistory(List<SpeedHistoryEntry> entries) {
+        DateTimeFormatter timeFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss")
+                .withZone(ZoneId.systemDefault());
+        StringBuilder text = new StringBuilder("Time                  Download   Upload     Adapter\n");
+        for (SpeedHistoryEntry entry : entries) {
+            text.append(timeFormat.format(entry.timestamp()))
+                    .append("   ")
+                    .append(WindowsNetworkSampler.formatMbps(entry.downloadMbps())).append(" Mbps   ")
+                    .append(WindowsNetworkSampler.formatMbps(entry.uploadMbps())).append(" Mbps   ")
+                    .append(entry.adapterName()).append('\n');
+        }
+        return text.toString();
     }
 
     private void setStatus(boolean live) {
